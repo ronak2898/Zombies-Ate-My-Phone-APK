@@ -1,0 +1,6 @@
+{
+  "name": "Zombies Ate My Phone",
+  "description": "Fast-paced native Android comic-arcade twin-stick zombie shooter with 5 Story levels, 5 bosses, upgradable weapons, and endless Survival mode.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
