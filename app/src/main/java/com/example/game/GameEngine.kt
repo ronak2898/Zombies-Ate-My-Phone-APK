@@ -22,6 +22,9 @@ interface EngineCallbacks {
     fun onExitMidWaveShop()
     fun onStoryWin(levelIndex: Int, score: Int, earnedCoins: Int)
     fun onGameOver(levelIndex: Int, isSurvival: Boolean, score: Int, earnedCoins: Int)
+    fun onLocalAttack(event: NetAttackEvent) {}
+    fun onGuestDamageEnemy(enemyId: Int, damage: Float) {}
+    fun onGuestDamageBoss(damage: Float) {}
 }
 
 class GameEngine(
@@ -36,6 +39,11 @@ class GameEngine(
         private set
     var isSurvival: Boolean = false
         private set
+    var isMultiplayer: Boolean = false
+        private set
+    var isMultiplayerHost: Boolean = false
+        private set
+
     var worldWidth: Float = 1982f
         private set
     var worldHeight: Float = 979f
@@ -45,6 +53,8 @@ class GameEngine(
 
     lateinit var player: PlayerEntity
         private set
+
+    val remotePlayer = RemotePlayerEntity()
 
     val scenery = ArrayList<StageScenery>()
     val enemies = ArrayList<EnemyEntity>()
@@ -78,19 +88,24 @@ class GameEngine(
     var shopTimer: Float = 0f
         private set
 
+    // Synchronized weapon attack & animation state
     private var fireCooldown: Float = 0f
     var throwAnimTimer: Float = 0f
         private set
     var fireAnimTimer: Float = 0f
         private set
+    var attackAnimTime: Float = 0f
+        private set
+    var isFiringFoam: Boolean = false
+        private set
     var isGuitarSpinning: Boolean = false
         private set
     private var guitarTickAccum: Float = 0f
-    private var guitarSfxTimer: Float = 0f
-    private var foamSfxCounter: Int = 0
+    private var remoteGuitarTimer: Float = 0f
 
     private var bannerText: String = ""
     private var bannerTimer: Float = 0f
+    var mpStatusBanner: String = ""
 
     private var respawnTimer: Float = -1f
     private var winDelayTimer: Float = -1f
@@ -113,14 +128,30 @@ class GameEngine(
     var damageVignette: Float = 0f
         private set
 
-    // Live touch stick inputs
+    // Separate Movement Joystick + Dedicated Attack Button inputs
     @Volatile
     var moveStick: StickInput = StickInput()
 
     @Volatile
-    var aimStick: StickInput = StickInput()
+    var attackPressed: Boolean = false
+
+    @Volatile
+    private var attackTapQueued: Boolean = false
 
     private var profile: SaveProfile = SaveProfile()
+
+    private val isAuthoritativeWorld: Boolean
+        get() = !isMultiplayer || isMultiplayerHost
+
+    fun setAttackButtonState(pressed: Boolean) {
+        if (pressed && !attackPressed) {
+            attackTapQueued = true
+        }
+        attackPressed = pressed
+        if (!pressed) {
+            stopContinuousWeaponIfNeeded()
+        }
+    }
 
     fun syncProfile(newProfile: SaveProfile, refreshHealth: Boolean = false) {
         profile = newProfile
@@ -145,10 +176,19 @@ class GameEngine(
         }
     }
 
-    fun startGame(levelIdx: Int, survival: Boolean, saveProfile: SaveProfile) {
+    fun startGame(
+        levelIdx: Int,
+        survival: Boolean,
+        saveProfile: SaveProfile,
+        multiplayer: Boolean = false,
+        asHost: Boolean = true,
+        partnerName: String = "Player 2"
+    ) {
         profile = saveProfile
         levelIndex = levelIdx.coerceIn(0, 4)
         isSurvival = survival
+        isMultiplayer = multiplayer
+        isMultiplayerHost = asHost
 
         val size = assets.bgSizes[levelIndex + 1]
         worldWidth = size?.width ?: 1982f
@@ -187,15 +227,14 @@ class GameEngine(
         crateTimer = rnd(8f, 12f)
         bossSurvivalTimer = 90f
         shopTimer = 0f
+
+        cancelActiveAttackState()
         fireCooldown = 0f
-        throwAnimTimer = 0f
-        fireAnimTimer = 0f
-        isGuitarSpinning = false
         guitarTickAccum = 0f
-        guitarSfxTimer = 0f
-        foamSfxCounter = 0
+        remoteGuitarTimer = 0f
         bannerText = ""
         bannerTimer = 0f
+        mpStatusBanner = ""
         respawnTimer = -1f
         winDelayTimer = -1f
         loseDelayTimer = -1f
@@ -203,11 +242,13 @@ class GameEngine(
         shakeIntensity = 0f
         damageVignette = 0f
         moveStick = StickInput()
-        aimStick = StickInput()
+        attackPressed = false
+        attackTapQueued = false
 
+        val spawnOffsetX = if (multiplayer) (if (asHost) -48f else 48f) else 0f
         val maxHp = GameData.hpMaxTiers[profile.hpLevel.coerceIn(0, 3)].toFloat()
         player = PlayerEntity(
-            x = worldWidth / 2f,
+            x = (worldWidth / 2f + spawnOffsetX).coerceIn(40f, worldWidth - 40f),
             y = worldHeight / 2f,
             hp = maxHp,
             maxHp = maxHp,
@@ -218,31 +259,89 @@ class GameEngine(
             ammoWaterBomb = maxWaterBombAmmo(),
             ammoTeddy = 1
         )
+
+        remotePlayer.apply {
+            name = partnerName.ifBlank { if (asHost) "Player 2" else "Host" }
+            val rx = (worldWidth / 2f - spawnOffsetX).coerceIn(40f, worldWidth - 40f)
+            renderX = rx
+            renderY = worldHeight / 2f
+            targetX = rx
+            targetY = worldHeight / 2f
+            angleDeg = 180f
+            weapon = 1
+            moving = false
+            attackState = "NONE"
+            animTime = 0f
+            attackAnimTime = 0f
+            hp = 1000f
+            this.maxHp = 1000f
+            dead = false
+            deathAnimTime = 0f
+            invuln = false
+            connected = multiplayer
+            initialized = multiplayer
+        }
+
         cameraX = player.x
         cameraY = player.y - 20f
         isActive = true
 
-        audio.playMusic("MUSIC_In_Game")
-        startNextWave()
+        audio.stopAllSfx()
+        audio.resumeGameAudio()
+        audio.playMusic("MUSIC_In_Game", restartIfSame = false)
+
+        if (isAuthoritativeWorld) {
+            startNextWave()
+        } else {
+            phase = GamePhase.WAVE
+            showBanner(if (survival) "CO-OP SURVIVAL" else "CO-OP STAGE ${levelIndex + 1}")
+        }
     }
 
     fun stopGame() {
+        cancelActiveAttackState()
+        audio.stopAllSfx()
         isActive = false
+        isMultiplayer = false
+        remotePlayer.connected = false
         moveStick = StickInput()
-        aimStick = StickInput()
+        attackPressed = false
+        attackTapQueued = false
+    }
+
+    fun cancelActiveAttackState() {
+        isFiringFoam = false
+        isGuitarSpinning = false
+        fireAnimTimer = 0f
+        throwAnimTimer = 0f
+        attackAnimTime = 0f
+        attackTapQueued = false
+        audio.stopWeaponSfx()
+    }
+
+    private fun stopContinuousWeaponIfNeeded() {
+        if (isFiringFoam || isGuitarSpinning) {
+            isFiringFoam = false
+            isGuitarSpinning = false
+            fireAnimTimer = 0f
+            audio.stopWeaponSfx()
+        }
     }
 
     fun selectWeapon(weaponIndex: Int) {
         if (!isActive || !profile.isWeaponUnlocked(weaponIndex)) return
         if (player.weapon != weaponIndex) {
+            cancelActiveAttackState()
+            fireCooldown = 0f
             player.weapon = weaponIndex
-            audio.playSfx("SFX_Button_Click", 0.35f)
+            audio.playUiSfx("SFX_Button_Click", 0.38f)
             audio.vibrate(HapticStrength.LIGHT)
         }
     }
 
     fun finishMidWaveShop() {
         if (!isActive || phase != GamePhase.SHOP) return
+        cancelActiveAttackState()
         player.maxHp = GameData.hpMaxTiers[profile.hpLevel.coerceIn(0, 3)].toFloat()
         player.hp = player.maxHp
         player.ammoGuitar = maxGuitarAmmo()
@@ -250,8 +349,304 @@ class GameEngine(
         player.ammoWaterBomb = maxWaterBombAmmo()
         player.ammoTeddy = 1
         audio.playMusic("MUSIC_In_Game")
-        startNextWave()
+        if (isAuthoritativeWorld) {
+            startNextWave()
+        } else {
+            phase = GamePhase.WAVE
+        }
         callbacks.onExitMidWaveShop()
+    }
+
+    fun currentAttackStateName(): String = when {
+        player.dead -> "NONE"
+        player.weapon == 2 && isGuitarSpinning -> "GUITAR"
+        player.weapon == 1 && (isFiringFoam || fireAnimTimer > 0f) -> "FIRE"
+        (player.weapon == 3 || player.weapon == 4 || player.weapon == 5) && throwAnimTimer > 0f -> "THROW"
+        else -> "NONE"
+    }
+
+    fun exportLocalPlayerState(playerName: String): NetPlayerState = NetPlayerState(
+        name = playerName,
+        x = player.x,
+        y = player.y,
+        angleDeg = player.angleDeg,
+        weapon = player.weapon,
+        moving = player.moving,
+        attackState = currentAttackStateName(),
+        hp = player.hp,
+        maxHp = player.maxHp,
+        dead = player.dead,
+        invuln = player.invulnTimer > 0f
+    )
+
+    fun applyRemotePlayerState(state: NetPlayerState) {
+        if (!isActive || !isMultiplayer) return
+        val prevAttack = remotePlayer.attackState
+        remotePlayer.name = state.name.ifBlank { remotePlayer.name }
+        remotePlayer.targetX = state.x.coerceIn(14f, worldWidth - 14f)
+        remotePlayer.targetY = state.y.coerceIn(14f, worldHeight - 14f)
+        if (!remotePlayer.initialized) {
+            remotePlayer.renderX = remotePlayer.targetX
+            remotePlayer.renderY = remotePlayer.targetY
+            remotePlayer.initialized = true
+        }
+        remotePlayer.angleDeg = state.angleDeg
+        remotePlayer.weapon = state.weapon.coerceIn(1, 5)
+        remotePlayer.moving = state.moving
+        remotePlayer.attackState = state.attackState
+        if (state.attackState != "NONE" && state.attackState != prevAttack) {
+            remotePlayer.attackAnimTime = 0f
+        }
+        remotePlayer.hp = state.hp
+        remotePlayer.maxHp = state.maxHp.coerceAtLeast(1f)
+        if (state.dead && !remotePlayer.dead) {
+            remotePlayer.deathAnimTime = 0f
+        }
+        remotePlayer.dead = state.dead
+        remotePlayer.invuln = state.invuln
+        remotePlayer.connected = true
+    }
+
+    fun setPartnerDisconnected(reason: String) {
+        remotePlayer.connected = false
+        remotePlayer.attackState = "NONE"
+        mpStatusBanner = reason
+    }
+
+    fun applyRemoteAttack(event: NetAttackEvent) {
+        if (!isActive || !isMultiplayer) return
+        val (vx, vy) = vectorFromAngle(event.angleDeg)
+        when (event.weapon) {
+            1 -> {
+                playerBullets.add(
+                    PlayerBulletEntity(
+                        spriteKey = "GrBulletFireExtinguisher",
+                        x = event.x + vx * 30f,
+                        y = event.y + vy * 30f - 30f,
+                        vx = vx * 450f,
+                        vy = vy * 450f,
+                        remainingRange = if (event.upgradeLevel > 1) 200f else 150f,
+                        damage = if (event.upgradeLevel > 2) 30f else 20f,
+                        hitsLeft = 1,
+                        fromRemote = true
+                    )
+                )
+            }
+
+            2 -> {
+                if (isAuthoritativeWorld) {
+                    applyAoe(event.x, event.y, 50f, if (event.upgradeLevel > 2) 30f else 20f)
+                }
+            }
+
+            3 -> {
+                val spread = when (event.upgradeLevel) {
+                    1 -> listOf(0f)
+                    2 -> listOf(-7f, 7f)
+                    else -> listOf(-12f, 0f, 12f)
+                }
+                for (offset in spread) {
+                    val (ux, uy) = vectorFromAngle(event.angleDeg + offset)
+                    playerBullets.add(
+                        PlayerBulletEntity(
+                            spriteKey = "GrBulletVinyl",
+                            x = event.x + ux * 25f,
+                            y = event.y + uy * 25f - 30f,
+                            vx = ux * 500f,
+                            vy = uy * 500f,
+                            remainingRange = 500f,
+                            damage = 250f,
+                            hitsLeft = 3,
+                            fromRemote = true
+                        )
+                    )
+                }
+                audio.playSfx("SFX_Weapon_Vinyl_Throw", 0.25f, 120L)
+            }
+
+            4 -> {
+                val range = if (event.upgradeLevel > 2) 240f else 190f
+                val radius = if (event.upgradeLevel > 2) 100f else 70f
+                playerBullets.add(
+                    PlayerBulletEntity(
+                        spriteKey = "GrBulletWaterBomb",
+                        x = event.x,
+                        y = event.y,
+                        isLob = true,
+                        startX = event.x,
+                        startY = event.y,
+                        targetX = (event.x + vx * range).coerceIn(20f, worldWidth - 20f),
+                        targetY = (event.y + vy * range).coerceIn(20f, worldHeight - 20f),
+                        blastRadius = radius,
+                        fromRemote = true
+                    )
+                )
+                audio.playSfx("SFX_Weapon_Throw", 0.25f, 120L)
+            }
+
+            5 -> {
+                val radius = when (event.upgradeLevel) {
+                    2 -> 200f
+                    3 -> 300f
+                    else -> 110f
+                }
+                playerBullets.add(
+                    PlayerBulletEntity(
+                        spriteKey = "GrBomb",
+                        x = event.x + vx * 20f,
+                        y = event.y + vy * 20f,
+                        isBomb = true,
+                        fuseTimer = 2.5f,
+                        blastRadius = radius,
+                        fromRemote = true
+                    )
+                )
+                audio.playSfx("SFX_Weapon_Teddy", 0.25f, 120L)
+            }
+        }
+    }
+
+    fun applyGuestDamageEnemy(enemyId: Int, damage: Float) {
+        if (!isAuthoritativeWorld) return
+        val target = enemies.firstOrNull { it.id == enemyId && !it.dead } ?: return
+        hurtEnemy(target, damage)
+    }
+
+    fun applyGuestDamageBoss(damage: Float) {
+        if (!isAuthoritativeWorld) return
+        hurtBoss(damage)
+    }
+
+    fun exportWorldSnapshot(): NetWorldSnapshot {
+        val enemySnaps = enemies.asSequence().filter { !it.dead }.take(60).map { e ->
+            NetEnemySnapshot(
+                id = e.id,
+                code = e.archetype.code,
+                chName = e.chName,
+                x = e.x,
+                y = e.y,
+                hp = e.hp,
+                angleDeg = e.angleDeg,
+                slow = e.slowTimer > 0f
+            )
+        }.toList()
+
+        val b = boss
+        val bossSnap = if (b != null && !b.dead) {
+            NetBossSnapshot(
+                key = b.archetype.key,
+                x = b.x,
+                y = b.y,
+                hp = b.hp,
+                maxHp = b.maxHp,
+                angleDeg = b.angleDeg,
+                state = b.state
+            )
+        } else null
+
+        return NetWorldSnapshot(
+            waveIndex = waveIndex,
+            survivalRound = survivalRound,
+            score = score,
+            phase = phase.name,
+            bannerText = bannerText,
+            enemies = enemySnaps,
+            boss = bossSnap
+        )
+    }
+
+    fun applyWorldSnapshot(snap: NetWorldSnapshot) {
+        if (!isActive || isAuthoritativeWorld) return
+        waveIndex = snap.waveIndex
+        survivalRound = snap.survivalRound
+        score = snap.score
+        if (snap.bannerText.isNotEmpty() && snap.bannerText != bannerText) {
+            showBanner(snap.bannerText)
+        }
+
+        val incomingPhase = GamePhase.entries.firstOrNull { it.name == snap.phase } ?: GamePhase.WAVE
+        if (incomingPhase == GamePhase.SHOP && phase != GamePhase.SHOP) {
+            enterShopPhase()
+        } else if (incomingPhase != GamePhase.SHOP && phase == GamePhase.SHOP) {
+            finishMidWaveShop()
+        } else {
+            phase = incomingPhase
+        }
+
+        // Reconcile enemy list smoothly by ID
+        val byId = enemies.associateBy { it.id }
+        val seenIds = HashSet<Int>(snap.enemies.size)
+        for (se in snap.enemies) {
+            seenIds.add(se.id)
+            val existing = byId[se.id]
+            if (existing != null) {
+                existing.targetX = se.x
+                existing.targetY = se.y
+                if (se.hp < existing.hp) existing.flashTimer = 0.06f
+                existing.hp = se.hp
+                existing.angleDeg = se.angleDeg
+                existing.slowTimer = if (se.slow) 0.5f else 0f
+            } else {
+                val arch = GameData.enemies[se.code] ?: continue
+                enemies.add(
+                    EnemyEntity(
+                        id = se.id,
+                        archetype = arch,
+                        chName = se.chName,
+                        x = se.x,
+                        y = se.y,
+                        hp = se.hp,
+                        maxHp = arch.maxHp,
+                        angleDeg = se.angleDeg,
+                        animTime = rnd(0f, 3f),
+                        targetX = se.x,
+                        targetY = se.y
+                    )
+                )
+            }
+        }
+        val iter = enemies.iterator()
+        while (iter.hasNext()) {
+            val e = iter.next()
+            if (!seenIds.contains(e.id)) {
+                effects.add(FxEntity("ENEMY_DEATH", "SPLAT_1", e.x, e.y))
+                iter.remove()
+            }
+        }
+
+        // Reconcile boss
+        val sb = snap.boss
+        if (sb != null) {
+            val existingBoss = boss
+            if (existingBoss != null && existingBoss.archetype.key == sb.key) {
+                existingBoss.targetX = sb.x
+                existingBoss.targetY = sb.y
+                if (sb.hp < existingBoss.hp) existingBoss.flashTimer = 0.05f
+                existingBoss.hp = sb.hp
+                existingBoss.angleDeg = sb.angleDeg
+                existingBoss.state = sb.state
+            } else {
+                val arch = GameData.bosses[sb.key]
+                if (arch != null) {
+                    boss = BossEntity(
+                        archetype = arch,
+                        x = sb.x,
+                        y = sb.y,
+                        hp = sb.hp,
+                        maxHp = sb.maxHp,
+                        angleDeg = sb.angleDeg,
+                        state = sb.state,
+                        targetX = sb.x,
+                        targetY = sb.y
+                    )
+                    audio.playSfx(arch.introSfx, 0.7f)
+                }
+            }
+        } else if (boss != null) {
+            effects.add(FxEntity("MAGIC_EXPLODE", "EXPLODE_1", boss!!.x, boss!!.y))
+            audio.playSfx("SFX_Ghost_Explosion", 0.6f)
+            boss = null
+        }
     }
 
     fun step(rawDt: Float, allowCombat: Boolean) {
@@ -259,6 +654,8 @@ class GameEngine(
         val dt = rawDt.coerceIn(0f, 0.05f)
         elapsedTime += dt
         player.animTime += dt
+        attackAnimTime += dt
+
         if (player.hurtSfxTimer > 0f) player.hurtSfxTimer -= dt
         if (player.invulnTimer > 0f) player.invulnTimer -= dt
         if (bannerTimer > 0f) {
@@ -268,10 +665,30 @@ class GameEngine(
         if (shakeTimer > 0f) shakeTimer = max(0f, shakeTimer - dt)
         if (damageVignette > 0f) damageVignette = max(0f, damageVignette - dt * 2.2f)
 
+        // Interpolate remote partner smoothly at 60fps
+        if (isMultiplayer && remotePlayer.connected) {
+            val lerpFactor = (dt * 14f).coerceIn(0f, 1f)
+            remotePlayer.renderX += (remotePlayer.targetX - remotePlayer.renderX) * lerpFactor
+            remotePlayer.renderY += (remotePlayer.targetY - remotePlayer.renderY) * lerpFactor
+            remotePlayer.animTime += dt
+            remotePlayer.attackAnimTime += dt
+            if (remotePlayer.dead) {
+                remotePlayer.deathAnimTime += dt
+            }
+            if (isAuthoritativeWorld && remotePlayer.attackState == "GUITAR" && !remotePlayer.dead) {
+                remoteGuitarTimer -= dt
+                if (remoteGuitarTimer <= 0f) {
+                    remoteGuitarTimer = 0.08f
+                    applyAoe(remotePlayer.renderX, remotePlayer.renderY, 50f, 22f)
+                }
+            }
+        }
+
         // Deferred win/lose/respawn timers managed inside simulation loop
         if (winDelayTimer > 0f) {
             winDelayTimer -= dt
             if (winDelayTimer <= 0f) {
+                cancelActiveAttackState()
                 callbacks.onStoryWin(levelIndex, score, earnedCoins)
                 return
             }
@@ -279,6 +696,7 @@ class GameEngine(
         if (loseDelayTimer > 0f) {
             loseDelayTimer -= dt
             if (loseDelayTimer <= 0f) {
+                cancelActiveAttackState()
                 callbacks.onGameOver(levelIndex, isSurvival, score, earnedCoins)
                 return
             }
@@ -298,20 +716,26 @@ class GameEngine(
         }
 
         if (phase == GamePhase.SHOP) {
-            shopTimer -= dt
-            if (shopTimer <= 0f) {
-                finishMidWaveShop()
+            stopContinuousWeaponIfNeeded()
+            if (isAuthoritativeWorld) {
+                shopTimer -= dt
+                if (shopTimer <= 0f) {
+                    finishMidWaveShop()
+                }
+            } else {
+                shopTimer = max(0f, shopTimer - dt)
             }
             updateCamera()
             return
         }
 
         if (!allowCombat) {
+            stopContinuousWeaponIfNeeded()
             updateCamera()
             return
         }
 
-        // 1. Player movement & aiming
+        // 1. Virtual Movement Joystick (Movement ONLY) + Dedicated Attack Button (Attack ONLY)
         var mx = moveStick.x
         var my = moveStick.y
         val ml = hypot(mx, my)
@@ -320,41 +744,47 @@ class GameEngine(
             my /= ml
         }
 
-        val aim = aimStick
-        val fireNow = aim.active
-        val aimDist = if (aim.active) hypot(aim.x, aim.y) * 300f else 220f
-        if (aim.active) {
-            player.angleDeg = angleFromVector(aim.x, aim.y)
-        } else if (ml > 0.1f) {
-            player.angleDeg = angleFromVector(mx, my)
-        }
-
         if (!player.dead) {
-            player.moving = ml > 0.1f
-            player.x = (player.x + mx * 170f * dt).coerceIn(14f, worldWidth - 14f)
-            player.y = (player.y + my * 170f * dt).coerceIn(14f, worldHeight - 14f)
-            slidePlayer(10f)
-            handleWeaponFire(dt, fireNow, aimDist)
+            val isMoving = ml > 0.1f
+            player.moving = isMoving
+            if (isMoving) {
+                player.angleDeg = angleFromVector(mx, my)
+                player.x = (player.x + mx * 175f * dt).coerceIn(14f, worldWidth - 14f)
+                player.y = (player.y + my * 175f * dt).coerceIn(14f, worldHeight - 14f)
+                slidePlayer(10f)
+            }
+            handleWeaponFire(dt, fireNow = attackPressed || attackTapQueued)
+            attackTapQueued = false
         } else {
-            isGuitarSpinning = false
+            cancelActiveAttackState()
         }
-        if (throwAnimTimer > 0f) throwAnimTimer -= dt
-        if (fireAnimTimer > 0f) fireAnimTimer -= dt
 
-        // 2. Wave progression
-        stepWaves(dt)
+        if (throwAnimTimer > 0f) {
+            throwAnimTimer = max(0f, throwAnimTimer - dt)
+        }
+        if (fireAnimTimer > 0f) {
+            fireAnimTimer = max(0f, fireAnimTimer - dt)
+            if (fireAnimTimer <= 0f && !isFiringFoam && player.weapon == 1) {
+                audio.stopWeaponSfx()
+            }
+        }
 
-        // 3. Weapon crates
-        crateTimer -= dt
-        if (crateTimer <= 0f && crates.size < 3 && phase != GamePhase.SHOP) {
-            crateTimer = rnd(10f, 15f)
-            val unlocked = listOf(2, 3, 4, 5).filter { profile.isWeaponUnlocked(it) }
-            if (unlocked.isNotEmpty()) {
-                val chosen = unlocked[Random.nextInt(unlocked.size)]
-                val cx = (player.x + rnd(-200f, 200f)).coerceIn(40f, worldWidth - 40f)
-                val cy = (player.y + rnd(-150f, 150f)).coerceIn(40f, worldHeight - 40f)
-                val spriteKey = GameData.crateSpriteKeys[chosen] ?: "GrCrateGuitar"
-                crates.add(CrateEntity(chosen, spriteKey, cx, cy))
+        // 2. Wave progression (authoritative host or single player)
+        if (isAuthoritativeWorld) {
+            stepWaves(dt)
+
+            // 3. Weapon crates
+            crateTimer -= dt
+            if (crateTimer <= 0f && crates.size < 3 && phase != GamePhase.SHOP) {
+                crateTimer = rnd(10f, 15f)
+                val unlocked = listOf(2, 3, 4, 5).filter { profile.isWeaponUnlocked(it) }
+                if (unlocked.isNotEmpty()) {
+                    val chosen = unlocked[Random.nextInt(unlocked.size)]
+                    val cx = (player.x + rnd(-200f, 200f)).coerceIn(40f, worldWidth - 40f)
+                    val cy = (player.y + rnd(-150f, 150f)).coerceIn(40f, worldHeight - 40f)
+                    val spriteKey = GameData.crateSpriteKeys[chosen] ?: "GrCrateGuitar"
+                    crates.add(CrateEntity(chosen, spriteKey, cx, cy))
+                }
             }
         }
 
@@ -367,49 +797,62 @@ class GameEngine(
             if (e.flashTimer > 0f) e.flashTimer -= dt
             if (e.slowTimer > 0f) e.slowTimer -= dt
 
-            val dx = player.x - e.x
-            val dy = player.y - e.y
-            val dist = hypot(dx, dy).coerceAtLeast(0.001f)
-            val speed = e.archetype.speed * if (e.slowTimer > 0f) 0.5f else 1f
-            if (!player.dead && dist > 6f) {
-                e.x += (dx / dist) * speed * dt
-                e.y += (dy / dist) * speed * dt
-                e.angleDeg = angleFromVector(dx, dy)
+            if (isAuthoritativeWorld) {
+                // Chase nearest alive player (Host or Co-op Partner)
+                val (targetX, targetY, hasTarget) = nearestAlivePlayerTarget(e.x, e.y)
+                val dx = targetX - e.x
+                val dy = targetY - e.y
+                val dist = hypot(dx, dy).coerceAtLeast(0.001f)
+                val speed = e.archetype.speed * if (e.slowTimer > 0f) 0.5f else 1f
+                if (hasTarget && dist > 6f) {
+                    e.x += (dx / dist) * speed * dt
+                    e.y += (dy / dist) * speed * dt
+                    e.angleDeg = angleFromVector(dx, dy)
+                }
+                slideEnemy(e)
+            } else {
+                // Client smoothly interpolates host enemy positions
+                val factor = (dt * 12f).coerceIn(0f, 1f)
+                e.x += (e.targetX - e.x) * factor
+                e.y += (e.targetY - e.y) * factor
             }
-            slideEnemy(e)
-            if (!player.dead && dist < e.archetype.radius + 12f) {
+
+            val distToLocal = hypot(player.x - e.x, player.y - e.y)
+            if (!player.dead && distToLocal < e.archetype.radius + 12f) {
                 touchDamageRate += e.archetype.touchDamage
             }
-            if (Random.nextFloat() < dt * 0.05f && dist < 500f) {
+            if (isAuthoritativeWorld && Random.nextFloat() < dt * 0.05f && distToLocal < 500f) {
                 val ambient = when (e.archetype.code) {
                     'W' -> "SFX_Werewolf_Grunt_1"
                     'M' -> "SFX_Mummy_Moan_1"
                     else -> "SFX_Zombie_Laugh_1"
                 }
-                audio.playSfx(ambient, 0.15f, 400L)
+                audio.playSfx(ambient, 0.14f, 450L)
             }
         }
 
-        // Soft separation between enemies
-        for (i in 0 until enemies.size) {
-            val a = enemies[i]
-            if (a.dead) continue
-            for (j in i + 1 until enemies.size) {
-                val b = enemies[j]
-                if (b.dead) continue
-                val dx = b.x - a.x
-                val dy = b.y - a.y
-                val minDist = a.archetype.radius + b.archetype.radius - 4f
-                val d2 = dx * dx + dy * dy
-                if (d2 < minDist * minDist && d2 > 0.01f) {
-                    val d = kotlin.math.sqrt(d2)
-                    val push = ((minDist - d) / 2f) * 0.3f
-                    val nx = dx / d
-                    val ny = dy / d
-                    a.x -= nx * push
-                    a.y -= ny * push
-                    b.x += nx * push
-                    b.y += ny * push
+        // Soft separation between enemies (authoritative)
+        if (isAuthoritativeWorld) {
+            for (i in 0 until enemies.size) {
+                val a = enemies[i]
+                if (a.dead) continue
+                for (j in i + 1 until enemies.size) {
+                    val b = enemies[j]
+                    if (b.dead) continue
+                    val dx = b.x - a.x
+                    val dy = b.y - a.y
+                    val minDist = a.archetype.radius + b.archetype.radius - 4f
+                    val d2 = dx * dx + dy * dy
+                    if (d2 < minDist * minDist && d2 > 0.01f) {
+                        val d = kotlin.math.sqrt(d2)
+                        val push = ((minDist - d) / 2f) * 0.3f
+                        val nx = dx / d
+                        val ny = dy / d
+                        a.x -= nx * push
+                        a.y -= ny * push
+                        b.x += nx * push
+                        b.y += ny * push
+                    }
                 }
             }
         }
@@ -417,7 +860,15 @@ class GameEngine(
         // 5. Boss update & touch damage
         val currentBoss = boss
         if (currentBoss != null && !currentBoss.dead) {
-            stepBoss(currentBoss, dt)
+            if (isAuthoritativeWorld) {
+                stepBoss(currentBoss, dt)
+            } else {
+                currentBoss.animTime += dt
+                if (currentBoss.flashTimer > 0f) currentBoss.flashTimer -= dt
+                val factor = (dt * 12f).coerceIn(0f, 1f)
+                currentBoss.x += (currentBoss.targetX - currentBoss.x) * factor
+                currentBoss.y += (currentBoss.targetY - currentBoss.y) * factor
+            }
             if (!player.dead) {
                 val distToBoss = hypot(currentBoss.x - player.x, currentBoss.y - player.y)
                 if (distToBoss < currentBoss.archetype.radius + 12f) {
@@ -462,7 +913,7 @@ class GameEngine(
             }
             if (!player.dead && dist < 22f) {
                 c.dead = true
-                audio.playSfx("SFX_Collect_Coin", 0.3f, 55L)
+                audio.playSfx("SFX_Collect_Coin", 0.3f, 65L)
                 audio.vibrate(HapticStrength.LIGHT)
                 effects.add(FxEntity("COLLECTABLE_COIN", "COLLECT", c.x, c.y))
             }
@@ -506,60 +957,116 @@ class GameEngine(
         updateCamera()
     }
 
-    private fun handleWeaponFire(dt: Float, fireNow: Boolean, aimDist: Float) {
-        fireCooldown -= dt
+    private fun nearestAlivePlayerTarget(fromX: Float, fromY: Float): Triple<Float, Float, Boolean> {
+        val localAlive = !player.dead
+        val remoteAlive = isMultiplayer && remotePlayer.connected && !remotePlayer.dead
+        return when {
+            localAlive && remoteAlive -> {
+                val dLocal = hypot(player.x - fromX, player.y - fromY)
+                val dRemote = hypot(remotePlayer.renderX - fromX, remotePlayer.renderY - fromY)
+                if (dRemote < dLocal) {
+                    Triple(remotePlayer.renderX, remotePlayer.renderY, true)
+                } else {
+                    Triple(player.x, player.y, true)
+                }
+            }
+
+            localAlive -> Triple(player.x, player.y, true)
+            remoteAlive -> Triple(remotePlayer.renderX, remotePlayer.renderY, true)
+            else -> Triple(player.x, player.y, false)
+        }
+    }
+
+    private fun handleWeaponFire(dt: Float, fireNow: Boolean) {
+        if (fireCooldown > 0f) fireCooldown -= dt
         val w = player.weapon
 
+        // Weapon 2: Continuous Guitar Spin
         if (w == 2) {
+            if (isFiringFoam) {
+                isFiringFoam = false
+                audio.stopWeaponSfx()
+            }
             val active = player.ammoGuitar > 0 && fireNow
-            isGuitarSpinning = active
             if (active) {
+                if (!isGuitarSpinning) {
+                    isGuitarSpinning = true
+                    attackAnimTime = 0f
+                    guitarTickAccum = 0f
+                    audio.startContinuousWeaponSfx("SFX_Weapon_Guitar_Spin", 0.44f)
+                }
                 guitarTickAccum -= dt
                 val dmg = if (profile.gtLevel > 2) 30f else 20f
                 while (guitarTickAccum <= 0f) {
                     guitarTickAccum += 1f / 30f
                     player.ammoGuitar--
                     applyAoe(player.x, player.y, 50f, dmg)
-                    if (player.ammoGuitar <= 0) break
+                    if (player.ammoGuitar <= 0) {
+                        isGuitarSpinning = false
+                        audio.stopWeaponSfx()
+                        break
+                    }
                 }
-                if (guitarSfxTimer <= 0f) {
-                    audio.playSfx("SFX_Weapon_Guitar_Spin", 0.4f)
-                    guitarSfxTimer = 0.5f
-                }
-                guitarSfxTimer -= dt
+            } else if (isGuitarSpinning) {
+                isGuitarSpinning = false
+                audio.stopWeaponSfx()
             }
             return
         }
 
-        isGuitarSpinning = false
-        if (!fireNow || fireCooldown > 0f) return
+        if (isGuitarSpinning) {
+            isGuitarSpinning = false
+            audio.stopWeaponSfx()
+        }
 
-        val (vx, vy) = vectorFromAngle(player.angleDeg)
-        when (w) {
-            1 -> {
-                fireCooldown = 0.11f
-                playerBullets.add(
-                    PlayerBulletEntity(
-                        spriteKey = "GrBulletFireExtinguisher",
-                        x = player.x + vx * 30f,
-                        y = player.y + vy * 30f - 30f,
-                        vx = vx * 450f,
-                        vy = vy * 450f,
-                        remainingRange = if (profile.feLevel > 1) 200f else 150f,
-                        damage = if (profile.feLevel > 2) 30f else 20f,
-                        hitsLeft = 1
-                    )
-                )
-                fireAnimTimer = 0.25f
-                foamSfxCounter--
-                if (foamSfxCounter <= 0) {
-                    audio.playSfx("SFX_FireExtinguisher", 0.3f)
-                    foamSfxCounter = 6
+        // Weapon 1: Continuous Fire Extinguisher
+        if (w == 1) {
+            if (fireNow) {
+                if (!isFiringFoam) {
+                    isFiringFoam = true
+                    attackAnimTime = 0f
+                    audio.startContinuousWeaponSfx("SFX_FireExtinguisher", 0.34f)
                 }
+                if (fireCooldown <= 0f) {
+                    fireCooldown = 0.11f
+                    fireAnimTimer = 0.13f
+                    val (vx, vy) = vectorFromAngle(player.angleDeg)
+                    playerBullets.add(
+                        PlayerBulletEntity(
+                            spriteKey = "GrBulletFireExtinguisher",
+                            x = player.x + vx * 30f,
+                            y = player.y + vy * 30f - 30f,
+                            vx = vx * 450f,
+                            vy = vy * 450f,
+                            remainingRange = if (profile.feLevel > 1) 200f else 150f,
+                            damage = if (profile.feLevel > 2) 30f else 20f,
+                            hitsLeft = 1
+                        )
+                    )
+                    if (isMultiplayer) {
+                        callbacks.onLocalAttack(NetAttackEvent(1, player.x, player.y, player.angleDeg, profile.feLevel))
+                    }
+                }
+            } else if (isFiringFoam) {
+                isFiringFoam = false
+                fireAnimTimer = 0f
+                audio.stopWeaponSfx()
             }
+            return
+        }
 
+        if (isFiringFoam) {
+            isFiringFoam = false
+            audio.stopWeaponSfx()
+        }
+
+        // Weapons 3, 4, 5: Triggered one-shot throws/drops
+        if (!fireNow || fireCooldown > 0f) return
+        val (vx, vy) = vectorFromAngle(player.angleDeg)
+
+        when (w) {
             3 -> if (player.ammoVinyl > 0) {
-                fireCooldown = 1f
+                fireCooldown = 0.85f
                 player.ammoVinyl--
                 val spread = when (profile.viLevel) {
                     1 -> listOf(0f)
@@ -581,18 +1088,21 @@ class GameEngine(
                         )
                     )
                 }
-                audio.playSfx("SFX_Weapon_Vinyl_Throw", 0.5f)
+                attackAnimTime = 0f
+                throwAnimTimer = 0.32f
+                audio.playOneShotWeaponSfx("SFX_Weapon_Vinyl_Throw", 0.52f)
                 audio.vibrate(HapticStrength.MEDIUM)
-                throwAnimTimer = 0.35f
+                if (isMultiplayer) {
+                    callbacks.onLocalAttack(NetAttackEvent(3, player.x, player.y, player.angleDeg, profile.viLevel))
+                }
             } else {
-                fireCooldown = 0.3f
+                fireCooldown = 0.25f
             }
 
             4 -> if (player.ammoWaterBomb > 0) {
-                fireCooldown = 0.7f
+                fireCooldown = 0.65f
                 player.ammoWaterBomb--
-                val range = if (profile.wbLevel > 2) 250f else 200f
-                val dist = min(range, aimDist.coerceAtLeast(80f))
+                val range = if (profile.wbLevel > 2) 235f else 185f
                 val radius = if (profile.wbLevel > 2) 100f else 70f
                 playerBullets.add(
                     PlayerBulletEntity(
@@ -602,16 +1112,20 @@ class GameEngine(
                         isLob = true,
                         startX = player.x,
                         startY = player.y,
-                        targetX = (player.x + vx * dist).coerceIn(20f, worldWidth - 20f),
-                        targetY = (player.y + vy * dist).coerceIn(20f, worldHeight - 20f),
+                        targetX = (player.x + vx * range).coerceIn(20f, worldWidth - 20f),
+                        targetY = (player.y + vy * range).coerceIn(20f, worldHeight - 20f),
                         blastRadius = radius
                     )
                 )
-                audio.playSfx("SFX_Weapon_Throw", 0.5f)
+                attackAnimTime = 0f
+                throwAnimTimer = 0.32f
+                audio.playOneShotWeaponSfx("SFX_Weapon_Throw", 0.52f)
                 audio.vibrate(HapticStrength.MEDIUM)
-                throwAnimTimer = 0.35f
+                if (isMultiplayer) {
+                    callbacks.onLocalAttack(NetAttackEvent(4, player.x, player.y, player.angleDeg, profile.wbLevel))
+                }
             } else {
-                fireCooldown = 0.3f
+                fireCooldown = 0.25f
             }
 
             5 -> if (player.ammoTeddy > 0) {
@@ -632,11 +1146,15 @@ class GameEngine(
                         blastRadius = radius
                     )
                 )
-                audio.playSfx("SFX_Weapon_Teddy", 0.5f)
+                attackAnimTime = 0f
+                throwAnimTimer = 0.28f
+                audio.playOneShotWeaponSfx("SFX_Weapon_Teddy", 0.52f)
                 audio.vibrate(HapticStrength.MEDIUM)
-                throwAnimTimer = 0.3f
+                if (isMultiplayer) {
+                    callbacks.onLocalAttack(NetAttackEvent(5, player.x, player.y, player.angleDeg, profile.tbLevel))
+                }
             } else {
-                fireCooldown = 0.3f
+                fireCooldown = 0.25f
             }
         }
     }
@@ -653,11 +1171,15 @@ class GameEngine(
                 b.zHeight = sin(k * PI).toFloat() * 90f
                 if (k >= 1f) {
                     b.dead = true
-                    applyAoe(b.targetX, b.targetY, b.blastRadius, 250f)
+                    if (!b.fromRemote) {
+                        applyAoe(b.targetX, b.targetY, b.blastRadius, 250f)
+                        audio.vibrate(HapticStrength.MEDIUM)
+                        triggerShake(0.18f, 6f)
+                    } else if (isAuthoritativeWorld) {
+                        applyAoe(b.targetX, b.targetY, b.blastRadius, 250f)
+                    }
                     effects.add(FxEntity("WATER_EXPLODE", "EXPLODE_1", b.targetX, b.targetY))
-                    audio.playSfx("SFX_Water_Bomb_Explode", 0.5f)
-                    audio.vibrate(HapticStrength.MEDIUM)
-                    triggerShake(0.18f, 6f)
+                    audio.playSfx("SFX_Water_Bomb_Explode", if (b.fromRemote) 0.3f else 0.5f)
                     for (e in enemies) {
                         if (!e.dead && hypot(e.x - b.targetX, e.y - b.targetY) < b.blastRadius + 40f) {
                             e.slowTimer = 3f
@@ -670,11 +1192,15 @@ class GameEngine(
                 b.fuseTimer -= dt
                 if (b.fuseTimer <= 0f) {
                     b.dead = true
-                    applyAoe(b.x, b.y, b.blastRadius, 250f)
+                    if (!b.fromRemote) {
+                        applyAoe(b.x, b.y, b.blastRadius, 250f)
+                        audio.vibrate(HapticStrength.HEAVY)
+                        triggerShake(0.32f, 12f)
+                    } else if (isAuthoritativeWorld) {
+                        applyAoe(b.x, b.y, b.blastRadius, 250f)
+                    }
                     effects.add(FxEntity("BOMB_EXPLODE", "EXPLODE_1", b.x, b.y))
-                    audio.playSfx("SFX_Weapon_Teddy_Explode", 0.7f)
-                    audio.vibrate(HapticStrength.HEAVY)
-                    triggerShake(0.32f, 12f)
+                    audio.playSfx("SFX_Weapon_Teddy_Explode", if (b.fromRemote) 0.4f else 0.7f)
                 }
                 continue
             }
@@ -694,7 +1220,12 @@ class GameEngine(
                 if (e.dead || b.hitEntityIds.contains(e.id)) continue
                 if (hypot(e.x - b.x, e.y - b.y) < e.archetype.radius + 10f) {
                     b.hitEntityIds.add(e.id)
-                    hurtEnemy(e, b.damage)
+                    if (isAuthoritativeWorld) {
+                        hurtEnemy(e, b.damage)
+                    } else if (!b.fromRemote) {
+                        e.flashTimer = 0.06f
+                        callbacks.onGuestDamageEnemy(e.id, b.damage)
+                    }
                     if (b.spriteKey == "GrBulletVinyl") {
                         audio.playSfx("SFX_Weapon_Vinyl_Smash", 0.3f)
                     } else {
@@ -712,7 +1243,12 @@ class GameEngine(
             if (!b.dead && currentBoss != null && !currentBoss.dead && !b.hitBoss) {
                 if (hypot(currentBoss.x - b.x, currentBoss.y - b.y) < currentBoss.archetype.radius + 10f) {
                     b.hitBoss = true
-                    hurtBoss(b.damage)
+                    if (isAuthoritativeWorld) {
+                        hurtBoss(b.damage)
+                    } else if (!b.fromRemote) {
+                        currentBoss.flashTimer = 0.05f
+                        callbacks.onGuestDamageBoss(b.damage)
+                    }
                     b.hitsLeft--
                     if (b.hitsLeft <= 0) b.dead = true
                 }
@@ -758,10 +1294,11 @@ class GameEngine(
     }
 
     private fun enterShopPhase() {
+        cancelActiveAttackState()
         phase = GamePhase.SHOP
         shopTimer = 10f
         moveStick = StickInput()
-        aimStick = StickInput()
+        attackPressed = false
         audio.playMusic("MUSIC_Shop")
         callbacks.onEnterMidWaveShop()
     }
@@ -856,8 +1393,9 @@ class GameEngine(
         b.cooldown -= dt
         if (b.flashTimer > 0f) b.flashTimer -= dt
 
-        val dx = player.x - b.x
-        val dy = player.y - b.y
+        val (targetX, targetY, _) = nearestAlivePlayerTarget(b.x, b.y)
+        val dx = targetX - b.x
+        val dy = targetY - b.y
         val dist = hypot(dx, dy).coerceAtLeast(0.001f)
         var speed = b.archetype.speed
 
@@ -1023,12 +1561,22 @@ class GameEngine(
     private fun applyAoe(x: Float, y: Float, radius: Float, damage: Float) {
         for (e in enemies) {
             if (!e.dead && hypot(e.x - x, e.y - y) < radius + e.archetype.radius) {
-                hurtEnemy(e, damage)
+                if (isAuthoritativeWorld) {
+                    hurtEnemy(e, damage)
+                } else {
+                    e.flashTimer = 0.06f
+                    callbacks.onGuestDamageEnemy(e.id, damage)
+                }
             }
         }
         val b = boss
         if (b != null && !b.dead && hypot(b.x - x, b.y - y) < radius + b.archetype.radius) {
-            hurtBoss(damage)
+            if (isAuthoritativeWorld) {
+                hurtBoss(damage)
+            } else {
+                b.flashTimer = 0.05f
+                callbacks.onGuestDamageBoss(damage)
+            }
         }
     }
 
@@ -1043,7 +1591,7 @@ class GameEngine(
             earnedCoins += c
             callbacks.onCoinsEarned(c)
             effects.add(FxEntity("ENEMY_DEATH", "SPLAT_1", e.x, e.y))
-            audio.playSfx("SFX_Splat", 0.35f, 45L)
+            audio.playSfx("SFX_Splat", 0.35f, 55L)
             val count = min(6, ceil(c / 3f).toInt())
             val perCoin = max(1, (c.toFloat() / count).toInt())
             repeat(count) {
@@ -1095,6 +1643,7 @@ class GameEngine(
             player.hp = 0f
             player.dead = true
             player.deathAnimTime = 0f
+            cancelActiveAttackState()
             lives--
             audio.playSfx("SFX_Splat", 0.55f)
             audio.vibrate(HapticStrength.HEAVY)
@@ -1223,10 +1772,11 @@ class GameEngine(
             if (profile.isWeaponUnlocked(4)) "${player.ammoWaterBomb}" else "LOCK",
             if (profile.isWeaponUnlocked(5)) "${player.ammoTeddy}" else "LOCK"
         )
+        val prefix = if (isMultiplayer) "2P " else ""
         val stageLabel = if (isSurvival) {
-            "SURVIVAL • WAVE $survivalRound"
+            "${prefix}SURVIVAL • WAVE ${max(1, survivalRound)}"
         } else {
-            "STAGE ${levelIndex + 1} • WAVE ${waveIndex + 1}"
+            "${prefix}STAGE ${levelIndex + 1} • WAVE ${waveIndex + 1}"
         }
         val b = boss
         return HudSnapshot(
@@ -1245,7 +1795,12 @@ class GameEngine(
             bossHpFraction = if (b != null && b.maxHp > 0f) (b.hp / b.maxHp).coerceIn(0f, 1f) else 0f,
             bannerText = bannerText,
             shopCountdownSec = ceil(shopTimer).toInt().coerceAtLeast(0),
-            damageVignetteAlpha = damageVignette
+            damageVignetteAlpha = damageVignette,
+            isMultiplayer = isMultiplayer,
+            partnerConnected = isMultiplayer && remotePlayer.connected,
+            partnerName = remotePlayer.name,
+            partnerHpFraction = (remotePlayer.hp / remotePlayer.maxHp).coerceIn(0f, 1f),
+            mpStatusBanner = mpStatusBanner
         )
     }
 

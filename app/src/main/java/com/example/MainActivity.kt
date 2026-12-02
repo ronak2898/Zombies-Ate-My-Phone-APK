@@ -21,11 +21,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.game.GameViewModel
 import com.example.game.UiScreen
 import com.example.ui.game.GameCanvas
+import com.example.ui.game.GameControlsOverlay
 import com.example.ui.game.GameHud
-import com.example.ui.game.TwinStickControls
 import com.example.ui.overlays.GameOverOverlay
 import com.example.ui.overlays.LoadingOverlay
 import com.example.ui.overlays.MenuOverlay
+import com.example.ui.overlays.MultiplayerOverlay
 import com.example.ui.overlays.PauseOverlay
 import com.example.ui.overlays.ShopOverlay
 import com.example.ui.overlays.VictoryOverlay
@@ -71,6 +72,7 @@ class MainActivity : ComponentActivity() {
 private fun ZampAppRoot(viewModel: GameViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val hudState by viewModel.hudState.collectAsStateWithLifecycle()
+    val roomState by viewModel.roomState.collectAsStateWithLifecycle()
     val frameTick by viewModel.frameTick.collectAsStateWithLifecycle()
 
     val screen = uiState.screen
@@ -102,9 +104,12 @@ private fun ZampAppRoot(viewModel: GameViewModel) {
             .background(DeepNightCanvas)
     ) {
         // Live game canvas stays mounted whenever a stage is active
-        if (screen !is UiScreen.Loading && screen !is UiScreen.Menu &&
+        val showCanvas = screen !is UiScreen.Loading &&
+            screen !is UiScreen.Menu &&
+            screen !is UiScreen.Multiplayer &&
             !(screen is UiScreen.Shop && !screen.inGame)
-        ) {
+
+        if (showCanvas) {
             GameCanvas(
                 engine = viewModel.engine,
                 assets = viewModel.assets,
@@ -112,11 +117,13 @@ private fun ZampAppRoot(viewModel: GameViewModel) {
             )
         }
 
-        // Gameplay HUD & dual thumbsticks
+        // Gameplay HUD, virtual movement joystick & dedicated Attack button
         if (screen is UiScreen.Playing) {
-            TwinStickControls(
+            GameControlsOverlay(
+                activeWeapon = hudState.activeWeapon,
+                assets = viewModel.assets,
                 onMoveChange = viewModel::updateMoveStick,
-                onAimChange = viewModel::updateAimStick
+                onAttackPressedChange = viewModel::updateAttackPressed
             )
             GameHud(
                 hud = hudState,
@@ -134,19 +141,38 @@ private fun ZampAppRoot(viewModel: GameViewModel) {
                 profile = uiState.profile,
                 onStartStoryLevel = viewModel::startStoryLevel,
                 onStartSurvival = viewModel::startSurvival,
+                onOpenMultiplayer = viewModel::openMultiplayer,
                 onOpenShop = viewModel::openMenuShop,
                 onToggleSound = viewModel::toggleSound,
+                onMusicVolumeChange = viewModel::setMusicVolume,
+                onSfxVolumeChange = viewModel::setSfxVolume,
                 onToggleHaptics = viewModel::toggleHaptics
+            )
+
+            UiScreen.Multiplayer -> MultiplayerOverlay(
+                profile = uiState.profile,
+                roomState = roomState,
+                onCreateLocalRoom = viewModel::createLocalRoom,
+                onCreateOnlineRoom = viewModel::createOnlineRoom,
+                onJoinRoom = viewModel::joinMultiplayerRoom,
+                onUpdateStage = viewModel::updateMultiplayerStage,
+                onStartMatch = viewModel::startMultiplayerMatch,
+                onCloseRoom = viewModel::closeMultiplayerRoom,
+                onLeaveRoom = viewModel::leaveMultiplayerRoom,
+                onBack = viewModel::exitMultiplayerLobby
             )
 
             UiScreen.Playing -> Unit
 
             UiScreen.Paused -> PauseOverlay(
                 profile = uiState.profile,
+                isMultiplayer = hudState.isMultiplayer,
                 onResume = viewModel::resumeGame,
                 onRestart = viewModel::restartCurrentStage,
                 onQuitToMenu = viewModel::returnToMenu,
                 onToggleSound = viewModel::toggleSound,
+                onMusicVolumeChange = viewModel::setMusicVolume,
+                onSfxVolumeChange = viewModel::setSfxVolume,
                 onToggleHaptics = viewModel::toggleHaptics
             )
 
@@ -164,9 +190,9 @@ private fun ZampAppRoot(viewModel: GameViewModel) {
                 score = screen.score,
                 earnedCoins = screen.earnedCoins,
                 totalCoins = uiState.profile.coins,
-                hasNextLevel = screen.levelIndex < 4,
+                hasNextLevel = screen.levelIndex < 4 && !hudState.isMultiplayer,
                 onNextOrMenu = {
-                    if (screen.levelIndex < 4) {
+                    if (screen.levelIndex < 4 && !hudState.isMultiplayer) {
                         viewModel.startStoryLevel(screen.levelIndex + 1)
                     } else {
                         viewModel.returnToMenu()

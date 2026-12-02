@@ -5,7 +5,9 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -24,7 +26,11 @@ data class SaveProfile(
     val completedLevels: Int = 0,
     val bestSurvivalScore: Int = 0,
     val soundEnabled: Boolean = true,
-    val hapticsEnabled: Boolean = true
+    val musicVolume: Float = 0.55f,
+    val sfxVolume: Float = 0.85f,
+    val hapticsEnabled: Boolean = true,
+    val playerName: String = "Survivor",
+    val relayServerUrl: String = ""
 ) {
     fun upgradeLevel(key: String): Int = when (key) {
         "fe" -> feLevel
@@ -69,7 +75,11 @@ class SaveRepository(private val context: Context) {
         val DONE = intPreferencesKey("done")
         val BEST = intPreferencesKey("best")
         val SOUND = booleanPreferencesKey("sound")
+        val MUSIC_VOL = floatPreferencesKey("music_vol")
+        val SFX_VOL = floatPreferencesKey("sfx_vol")
         val HAPTICS = booleanPreferencesKey("haptics")
+        val PLAYER_NAME = stringPreferencesKey("player_name")
+        val RELAY_URL = stringPreferencesKey("relay_url")
     }
 
     val profileFlow: Flow<SaveProfile> = context.zampDataStore.data.map { prefs ->
@@ -84,7 +94,11 @@ class SaveRepository(private val context: Context) {
             completedLevels = (prefs[Keys.DONE] ?: 0).coerceIn(0, 5),
             bestSurvivalScore = prefs[Keys.BEST] ?: 0,
             soundEnabled = prefs[Keys.SOUND] ?: true,
-            hapticsEnabled = prefs[Keys.HAPTICS] ?: true
+            musicVolume = (prefs[Keys.MUSIC_VOL] ?: 0.55f).coerceIn(0f, 1f),
+            sfxVolume = (prefs[Keys.SFX_VOL] ?: 0.85f).coerceIn(0f, 1f),
+            hapticsEnabled = prefs[Keys.HAPTICS] ?: true,
+            playerName = (prefs[Keys.PLAYER_NAME] ?: "Survivor").ifBlank { "Survivor" },
+            relayServerUrl = prefs[Keys.RELAY_URL] ?: ""
         )
     }
 
@@ -102,7 +116,11 @@ class SaveRepository(private val context: Context) {
             prefs[Keys.DONE] = profile.completedLevels
             prefs[Keys.BEST] = profile.bestSurvivalScore
             prefs[Keys.SOUND] = profile.soundEnabled
+            prefs[Keys.MUSIC_VOL] = profile.musicVolume.coerceIn(0f, 1f)
+            prefs[Keys.SFX_VOL] = profile.sfxVolume.coerceIn(0f, 1f)
             prefs[Keys.HAPTICS] = profile.hapticsEnabled
+            prefs[Keys.PLAYER_NAME] = profile.playerName.take(18).ifBlank { "Survivor" }
+            prefs[Keys.RELAY_URL] = profile.relayServerUrl.trim()
         }
     }
 }

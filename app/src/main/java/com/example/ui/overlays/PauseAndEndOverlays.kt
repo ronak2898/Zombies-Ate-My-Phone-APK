@@ -15,11 +15,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -99,10 +103,13 @@ fun LoadingOverlay(
 @Composable
 fun PauseOverlay(
     profile: SaveProfile,
+    isMultiplayer: Boolean,
     onResume: () -> Unit,
     onRestart: () -> Unit,
     onQuitToMenu: () -> Unit,
     onToggleSound: () -> Unit,
+    onMusicVolumeChange: (Float) -> Unit,
+    onSfxVolumeChange: (Float) -> Unit,
     onToggleHaptics: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -113,19 +120,21 @@ fun PauseOverlay(
             .fillMaxSize()
             .background(InkBlack.copy(alpha = 0.72f))
             .safeDrawingPadding()
-            .padding(16.dp),
+            .padding(14.dp),
         contentAlignment = Alignment.Center
     ) {
         Surface(
             color = ComicPanelViolet.copy(alpha = 0.98f),
             shape = RoundedCornerShape(20.dp),
             border = BorderStroke(2.5.dp, NeonMagenta),
-            modifier = Modifier.widthIn(max = 420.dp)
+            modifier = Modifier.widthIn(max = 460.dp)
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
                     text = stringResource(R.string.pause_title),
@@ -133,7 +142,7 @@ fun PauseOverlay(
                     color = CoinGold
                 )
 
-                // Settings row inside Pause
+                // Master Audio & Haptics switches
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -156,7 +165,34 @@ fun PauseOverlay(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(2.dp))
+                // Separate Music & SFX Volume Sliders
+                Surface(
+                    color = ElevatedCardViolet,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.5.dp, ComicBorderPurple),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        PauseVolumeRow(
+                            label = stringResource(R.string.music_volume_label),
+                            value = profile.musicVolume,
+                            enabled = profile.soundEnabled,
+                            accent = CoinGold,
+                            onValueChange = onMusicVolumeChange,
+                            sliderTag = "pause_music_slider"
+                        )
+                        PauseVolumeRow(
+                            label = stringResource(R.string.sfx_volume_label),
+                            value = profile.sfxVolume,
+                            enabled = profile.soundEnabled,
+                            accent = ToxicSlimeGreen,
+                            onValueChange = onSfxVolumeChange,
+                            sliderTag = "pause_sfx_slider"
+                        )
+                    }
+                }
 
                 Button(
                     onClick = onResume,
@@ -168,7 +204,7 @@ fun PauseOverlay(
                     border = BorderStroke(2.dp, InkBlack),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp)
+                        .height(48.dp)
                         .testTag("resume_button")
                 ) {
                     Text(
@@ -181,24 +217,26 @@ fun PauseOverlay(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Button(
-                        onClick = onRestart,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = ElevatedCardViolet,
-                            contentColor = LilacInk
-                        ),
-                        border = BorderStroke(1.5.dp, ComicBorderPurple),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("restart_button")
-                    ) {
-                        Text(
-                            text = stringResource(R.string.restart_button),
-                            style = MaterialTheme.typography.labelLarge
-                        )
+                    if (!isMultiplayer) {
+                        Button(
+                            onClick = onRestart,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ElevatedCardViolet,
+                                contentColor = LilacInk
+                            ),
+                            border = BorderStroke(1.5.dp, ComicBorderPurple),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("restart_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.restart_button),
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
                     }
 
                     Button(
@@ -216,13 +254,58 @@ fun PauseOverlay(
                             .testTag("quit_menu_button")
                     ) {
                         Text(
-                            text = stringResource(R.string.quit_to_menu),
+                            text = stringResource(
+                                if (isMultiplayer) R.string.mp_leave_room_btn else R.string.quit_to_menu
+                            ),
                             style = MaterialTheme.typography.labelLarge
                         )
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PauseVolumeRow(
+    label: String,
+    value: Float,
+    enabled: Boolean,
+    accent: Color,
+    onValueChange: (Float) -> Unit,
+    sliderTag: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (enabled) LilacInk else MutedLilac,
+            modifier = Modifier.widthIn(min = 48.dp)
+        )
+        Slider(
+            value = value.coerceIn(0f, 1f),
+            onValueChange = onValueChange,
+            enabled = enabled,
+            colors = SliderDefaults.colors(
+                thumbColor = accent,
+                activeTrackColor = accent,
+                inactiveTrackColor = InkBlack.copy(alpha = 0.6f)
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .testTag(sliderTag)
+        )
+        Text(
+            text = "${(value * 100f).roundToInt()}%",
+            style = MaterialTheme.typography.labelSmall,
+            color = accent,
+            modifier = Modifier.widthIn(min = 34.dp),
+            textAlign = TextAlign.End
+        )
     }
 }
 

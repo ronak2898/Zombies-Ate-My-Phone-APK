@@ -53,6 +53,26 @@ private class CanvasRenderPool {
     val bgFillPaint = Paint().apply {
         color = 0xFF120A1F.toInt()
     }
+    val tagBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xCC1E1230.toInt()
+    }
+    val tagBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF27C47D.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 1.6f
+    }
+    val tagTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFF5EEFF.toInt()
+        textSize = 11.5f
+        textAlign = Paint.Align.CENTER
+        isFakeBoldText = true
+    }
+    val hpBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xCC0A0512.toInt()
+    }
+    val hpFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF27C47D.toInt()
+    }
 
     fun reset() {
         active.clear()
@@ -107,7 +127,6 @@ fun GameCanvas(
     val renderPool = remember { CanvasRenderPool() }
 
     Canvas(modifier = modifier.fillMaxSize()) {
-        // Read frameTick so Compose invalidates the draw phase every frame
         @Suppress("UNUSED_VARIABLE")
         val tick = frameTick
 
@@ -189,6 +208,33 @@ fun GameCanvas(
                 )
             }
 
+            fun resolvePlayerChar(
+                weapon: Int,
+                moving: Boolean,
+                attackState: String
+            ): Pair<String, Boolean> {
+                val set = when (weapon) {
+                    1 -> "FIRE"
+                    2 -> "GUITAR"
+                    3 -> "VINYL"
+                    4 -> "WATERBOMB"
+                    else -> "BOMB"
+                }
+                val mvg = if (moving) "WALK" else "IDLE"
+                val (primary, isAttackAnim) = when {
+                    weapon == 2 && attackState == "GUITAR" -> "PLAYER_GUITAR_ATTACK_$mvg" to true
+                    weapon == 1 && attackState == "FIRE" -> "PLAYER_FIRE_SHOOT_$mvg" to true
+                    (weapon == 3 || weapon == 4 || weapon == 5) && attackState == "THROW" -> "PLAYER_THROW_$mvg" to true
+                    else -> "PLAYER_${set}_$mvg" to false
+                }
+                val resolved = if (assets.characters.containsKey(primary)) {
+                    primary
+                } else {
+                    "PLAYER_${set}_$mvg"
+                }
+                return resolved to isAttackAnim
+            }
+
             // Scenery props
             for (i in 0 until engine.scenery.size) {
                 val sc = engine.scenery[i]
@@ -215,7 +261,7 @@ fun GameCanvas(
                 )
             }
 
-            // Player
+            // Local Player (using dedicated attackAnimTime during attacks so animations start cleanly at frame 0)
             val p = engine.player
             if (p.dead) {
                 val deathSeq = assets.getSequence("ENEMY_DEATH", "SPLAT_1", 0f)
@@ -223,27 +269,35 @@ fun GameCanvas(
             } else {
                 val blinkVisible = p.invulnTimer <= 0f || (floor(p.animTime * 12f).toInt() % 2 == 0)
                 if (blinkVisible) {
-                    val set = when (p.weapon) {
-                        1 -> "FIRE"
-                        2 -> "GUITAR"
-                        3 -> "VINYL"
-                        4 -> "WATERBOMB"
-                        else -> "BOMB"
-                    }
-                    val mvg = if (p.moving) "WALK" else "IDLE"
-                    val primaryName = when {
-                        p.weapon == 2 && engine.isGuitarSpinning -> "PLAYER_GUITAR_ATTACK_$mvg"
-                        p.weapon == 1 && engine.fireAnimTimer > 0f -> "PLAYER_FIRE_SHOOT_$mvg"
-                        (p.weapon == 3 || p.weapon == 4) && engine.throwAnimTimer > 0f -> "PLAYER_THROW_$mvg"
-                        else -> "PLAYER_${set}_$mvg"
-                    }
-                    val resolvedName = if (assets.characters.containsKey(primaryName)) {
-                        primaryName
-                    } else {
-                        "PLAYER_${set}_$mvg"
-                    }
+                    val (resolvedName, useAttackClock) = resolvePlayerChar(
+                        weapon = p.weapon,
+                        moving = p.moving,
+                        attackState = engine.currentAttackStateName()
+                    )
                     val seq = assets.getSequence(resolvedName, null, p.angleDeg)
-                    enqueueSeq(p.x, p.y, seq, p.animTime, false, p.y)
+                    val clock = if (useAttackClock) engine.attackAnimTime else p.animTime
+                    enqueueSeq(p.x, p.y, seq, clock, false, p.y)
+                }
+            }
+
+            // Remote Co-op Partner (Player 2 / Host)
+            val rp = engine.remotePlayer
+            if (engine.isMultiplayer && rp.connected) {
+                if (rp.dead) {
+                    val deathSeq = assets.getSequence("ENEMY_DEATH", "SPLAT_1", 0f)
+                    enqueueSeq(rp.renderX, rp.renderY, deathSeq, rp.deathAnimTime, false, rp.renderY)
+                } else {
+                    val blinkVisible = !rp.invuln || (floor(rp.animTime * 12f).toInt() % 2 == 0)
+                    if (blinkVisible) {
+                        val (resolvedName, useAttackClock) = resolvePlayerChar(
+                            weapon = rp.weapon,
+                            moving = rp.moving,
+                            attackState = rp.attackState
+                        )
+                        val seq = assets.getSequence(resolvedName, null, rp.angleDeg)
+                        val clock = if (useAttackClock) rp.attackAnimTime else rp.animTime
+                        enqueueSeq(rp.renderX, rp.renderY, seq, clock, false, rp.renderY)
+                    }
                 }
             }
 
@@ -400,6 +454,29 @@ fun GameCanvas(
                     native.restore()
                 } else {
                     native.drawBitmap(bmp, renderPool.srcRect, renderPool.dstRect, paint)
+                }
+            }
+
+            // 4. Floating Co-op Partner Nametag & Health Bar
+            if (engine.isMultiplayer && rp.connected && !rp.dead) {
+                val label = rp.name.take(14)
+                val tagW = (renderPool.tagTextPaint.measureText(label) + 14f).coerceAtLeast(46f)
+                val tagX = rp.renderX
+                val tagTop = rp.renderY - 94f
+                renderPool.dstRect.set(tagX - tagW / 2f, tagTop, tagX + tagW / 2f, tagTop + 16f)
+                native.drawRoundRect(renderPool.dstRect, 5f, 5f, renderPool.tagBgPaint)
+                native.drawRoundRect(renderPool.dstRect, 5f, 5f, renderPool.tagBorderPaint)
+                native.drawText(label, tagX, tagTop + 12f, renderPool.tagTextPaint)
+
+                // Partner mini health bar
+                val hpFrac = (rp.hp / rp.maxHp).coerceIn(0f, 1f)
+                val barW = 42f
+                val barTop = tagTop + 19f
+                renderPool.dstRect.set(tagX - barW / 2f, barTop, tagX + barW / 2f, barTop + 5f)
+                native.drawRoundRect(renderPool.dstRect, 2.5f, 2.5f, renderPool.hpBgPaint)
+                if (hpFrac > 0.01f) {
+                    renderPool.dstRect.set(tagX - barW / 2f, barTop, tagX - barW / 2f + barW * hpFrac, barTop + 5f)
+                    native.drawRoundRect(renderPool.dstRect, 2.5f, 2.5f, renderPool.hpFillPaint)
                 }
             }
 

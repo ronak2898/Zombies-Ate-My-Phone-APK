@@ -107,17 +107,26 @@ fun GameHud(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // Left: Health bar + lives hearts
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    HealthMeterPill(
-                        hpFraction = hud.hpFraction,
-                        hpCurrent = hud.hpCurrent,
-                        hpMax = hud.hpMax
-                    )
-                    LivesBadge(lives = hud.lives)
+                // Left: Health bar + lives hearts (+ co-op partner pill)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        HealthMeterPill(
+                            hpFraction = hud.hpFraction,
+                            hpCurrent = hud.hpCurrent,
+                            hpMax = hud.hpMax
+                        )
+                        LivesBadge(lives = hud.lives)
+                    }
+                    if (hud.isMultiplayer) {
+                        PartnerStatusPill(
+                            name = hud.partnerName.ifBlank { "Player 2" },
+                            connected = hud.partnerConnected,
+                            hpFraction = hud.partnerHpFraction
+                        )
+                    }
                 }
 
                 // Center: Stage / Wave comic tag
@@ -240,6 +249,27 @@ fun GameHud(
                     )
                 }
             }
+
+            // Multiplayer connection / partner status banner
+            AnimatedVisibility(
+                visible = hud.isMultiplayer && hud.mpStatusBanner.isNotEmpty(),
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                Surface(
+                    color = InkBlack.copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.5.dp, WarningAmber),
+                    modifier = Modifier.padding(top = 6.dp)
+                ) {
+                    Text(
+                        text = hud.mpStatusBanner,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = WarningAmber,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
+                    )
+                }
+            }
         }
 
         // Bottom-center 5-slot Weapon Dock
@@ -262,6 +292,59 @@ fun GameHud(
                     ammoLabel = label,
                     assets = assets,
                     onClick = { onSelectWeapon(slot) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PartnerStatusPill(
+    name: String,
+    connected: Boolean,
+    hpFraction: Float
+) {
+    Surface(
+        color = ComicPanelViolet.copy(alpha = 0.86f),
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(
+            1.5.dp,
+            if (connected) ToxicSlimeGreen.copy(alpha = 0.8f) else WarningAmber
+        )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "P2 $name",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (connected) ToxicSlimeGreen else WarningAmber,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 88.dp)
+            )
+            if (connected) {
+                Box(
+                    modifier = Modifier
+                        .width(64.dp)
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(InkBlack.copy(alpha = 0.85f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(hpFraction.coerceIn(0f, 1f))
+                            .background(if (hpFraction > 0.3f) ToxicSlimeGreen else DangerRed)
+                    )
+                }
+            } else {
+                Text(
+                    text = "OFFLINE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = WarningAmber
                 )
             }
         }

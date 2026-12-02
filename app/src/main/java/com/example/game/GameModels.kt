@@ -34,6 +34,27 @@ class PlayerEntity(
     var ammoTeddy: Int = 0
 )
 
+class RemotePlayerEntity(
+    var name: String = "Player 2",
+    var renderX: Float = 0f,
+    var renderY: Float = 0f,
+    var targetX: Float = 0f,
+    var targetY: Float = 0f,
+    var angleDeg: Float = 180f,
+    var weapon: Int = 1,
+    var moving: Boolean = false,
+    var attackState: String = "NONE", // NONE, FIRE, GUITAR, THROW
+    var animTime: Float = 0f,
+    var attackAnimTime: Float = 0f,
+    var hp: Float = 1000f,
+    var maxHp: Float = 1000f,
+    var dead: Boolean = false,
+    var deathAnimTime: Float = 0f,
+    var invuln: Boolean = false,
+    var connected: Boolean = false,
+    var initialized: Boolean = false
+)
+
 class EnemyEntity(
     val id: Int,
     val archetype: EnemyArchetype,
@@ -46,7 +67,9 @@ class EnemyEntity(
     var animTime: Float = 0f,
     var slowTimer: Float = 0f,
     var flashTimer: Float = 0f,
-    var dead: Boolean = false
+    var dead: Boolean = false,
+    var targetX: Float = x,
+    var targetY: Float = y
 )
 
 class BossEntity(
@@ -63,7 +86,9 @@ class BossEntity(
     var flashTimer: Float = 0f,
     var dead: Boolean = false,
     var spinDirDeg: Float = 0f,
-    var ghostWaypointIndex: Int = 0
+    var ghostWaypointIndex: Int = 0,
+    var targetX: Float = x,
+    var targetY: Float = y
 )
 
 class PlayerBulletEntity(
@@ -87,7 +112,8 @@ class PlayerBulletEntity(
     val blastRadius: Float = 0f,
     val hitEntityIds: MutableSet<Int> = HashSet(),
     var hitBoss: Boolean = false,
-    var dead: Boolean = false
+    var dead: Boolean = false,
+    val fromRemote: Boolean = false
 )
 
 class EnemyBulletEntity(
@@ -126,6 +152,59 @@ class FxEntity(
     var dead: Boolean = false
 )
 
+data class NetPlayerState(
+    val name: String,
+    val x: Float,
+    val y: Float,
+    val angleDeg: Float,
+    val weapon: Int,
+    val moving: Boolean,
+    val attackState: String,
+    val hp: Float,
+    val maxHp: Float,
+    val dead: Boolean,
+    val invuln: Boolean
+)
+
+data class NetAttackEvent(
+    val weapon: Int,
+    val x: Float,
+    val y: Float,
+    val angleDeg: Float,
+    val upgradeLevel: Int
+)
+
+data class NetEnemySnapshot(
+    val id: Int,
+    val code: Char,
+    val chName: String,
+    val x: Float,
+    val y: Float,
+    val hp: Float,
+    val angleDeg: Float,
+    val slow: Boolean
+)
+
+data class NetBossSnapshot(
+    val key: String,
+    val x: Float,
+    val y: Float,
+    val hp: Float,
+    val maxHp: Float,
+    val angleDeg: Float,
+    val state: String
+)
+
+data class NetWorldSnapshot(
+    val waveIndex: Int,
+    val survivalRound: Int,
+    val score: Int,
+    val phase: String,
+    val bannerText: String,
+    val enemies: List<NetEnemySnapshot>,
+    val boss: NetBossSnapshot?
+)
+
 data class HudSnapshot(
     val hpFraction: Float = 1f,
     val hpCurrent: Int = 1000,
@@ -142,7 +221,12 @@ data class HudSnapshot(
     val bossHpFraction: Float = 1f,
     val bannerText: String = "",
     val shopCountdownSec: Int = 10,
-    val damageVignetteAlpha: Float = 0f
+    val damageVignetteAlpha: Float = 0f,
+    val isMultiplayer: Boolean = false,
+    val partnerConnected: Boolean = false,
+    val partnerName: String = "",
+    val partnerHpFraction: Float = 1f,
+    val mpStatusBanner: String = ""
 )
 
 data class StageScenery(

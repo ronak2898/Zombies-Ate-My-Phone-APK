@@ -25,9 +25,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MonetizationOn
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.ShoppingCart
 import androidx.compose.material.icons.rounded.Vibration
@@ -35,6 +37,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -62,14 +66,18 @@ import com.example.ui.theme.LilacInk
 import com.example.ui.theme.MutedLilac
 import com.example.ui.theme.NeonMagenta
 import com.example.ui.theme.ToxicSlimeGreen
+import kotlin.math.roundToInt
 
 @Composable
 fun MenuOverlay(
     profile: SaveProfile,
     onStartStoryLevel: (Int) -> Unit,
     onStartSurvival: () -> Unit,
+    onOpenMultiplayer: () -> Unit,
     onOpenShop: () -> Unit,
     onToggleSound: () -> Unit,
+    onMusicVolumeChange: (Float) -> Unit,
+    onSfxVolumeChange: (Float) -> Unit,
     onToggleHaptics: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -91,7 +99,7 @@ fun MenuOverlay(
     ) {
         Row(
             modifier = Modifier
-                .widthIn(max = 820.dp)
+                .widthIn(max = 840.dp)
                 .fillMaxSize(),
             horizontalArrangement = Arrangement.spacedBy(18.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -99,7 +107,7 @@ fun MenuOverlay(
             // Left Hero & Mode Actions
             Column(
                 modifier = Modifier
-                    .weight(1.05f)
+                    .weight(1.08f)
                     .fillMaxHeight()
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.Center
@@ -117,7 +125,7 @@ fun MenuOverlay(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(4.dp))
 
                 Text(
                     text = stringResource(R.string.app_name).uppercase(),
@@ -132,7 +140,7 @@ fun MenuOverlay(
                     color = MutedLilac
                 )
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 // Survival Mode CTA
                 Button(
@@ -143,16 +151,16 @@ fun MenuOverlay(
                         contentColor = LilacInk
                     ),
                     border = BorderStroke(2.dp, InkBlack),
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(56.dp)
+                        .height(52.dp)
                         .testTag("survival_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.LocalFireDepartment,
                         contentDescription = null,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
@@ -168,12 +176,53 @@ fun MenuOverlay(
                             text = stringResource(R.string.survival_best_format, profile.bestSurvivalScore),
                             style = MaterialTheme.typography.labelMedium,
                             color = CoinGold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // 2-Player WebSocket Co-op CTA
+                Button(
+                    onClick = onOpenMultiplayer,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ToxicSlimeGreen,
+                        contentColor = InkBlack
+                    ),
+                    border = BorderStroke(2.dp, InkBlack),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("multiplayer_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Groups,
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.multiplayer_button),
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    Surface(
+                        color = InkBlack.copy(alpha = 0.2f),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = "WS 2P",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = InkBlack,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
 
                 // Upgrade Shop CTA
                 Button(
@@ -184,10 +233,10 @@ fun MenuOverlay(
                         contentColor = LilacInk
                     ),
                     border = BorderStroke(2.dp, CoinGold.copy(alpha = 0.7f)),
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .height(48.dp)
                         .testTag("menu_shop_button")
                 ) {
                     Icon(
@@ -216,12 +265,12 @@ fun MenuOverlay(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
-                // Audio & Haptics quick toggles
+                // Audio Master & Haptics quick toggles
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     MenuTogglePill(
                         label = stringResource(R.string.sound_label),
@@ -260,6 +309,52 @@ fun MenuOverlay(
                             .weight(1f)
                             .testTag("haptics_toggle")
                     )
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                // Separate Music & SFX Volume Controls
+                Surface(
+                    color = ComicPanelViolet,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.5.dp, ComicBorderPurple),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(0.dp)
+                    ) {
+                        VolumeSliderRow(
+                            label = stringResource(R.string.music_volume_label),
+                            value = profile.musicVolume,
+                            enabled = profile.soundEnabled,
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.MusicNote,
+                                    contentDescription = null,
+                                    tint = CoinGold,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            onValueChange = onMusicVolumeChange,
+                            sliderTag = "menu_music_slider"
+                        )
+                        VolumeSliderRow(
+                            label = stringResource(R.string.sfx_volume_label),
+                            value = profile.sfxVolume,
+                            enabled = profile.soundEnabled,
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                                    contentDescription = null,
+                                    tint = ToxicSlimeGreen,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            onValueChange = onSfxVolumeChange,
+                            sliderTag = "menu_sfx_slider"
+                        )
+                    }
                 }
             }
 
@@ -462,3 +557,49 @@ private fun MenuTogglePill(
         }
     }
 }
+
+@Composable
+private fun VolumeSliderRow(
+    label: String,
+    value: Float,
+    enabled: Boolean,
+    icon: @Composable () -> Unit,
+    onValueChange: (Float) -> Unit,
+    sliderTag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(34.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        icon()
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (enabled) LilacInk else MutedLilac,
+            modifier = Modifier.width(38.dp)
+        )
+        Slider(
+            value = value.coerceIn(0f, 1f),
+            onValueChange = onValueChange,
+            enabled = enabled,
+            colors = SliderDefaults.colors(
+                thumbColor = ToxicSlimeGreen,
+                activeTrackColor = ToxicSlimeGreen,
+                inactiveTrackColor = InkBlack.copy(alpha = 0.6f)
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .testTag(sliderTag)
+        )
+        Text(
+            text = "${(value * 100f).roundToInt()}%",
+            style = MaterialTheme.typography.labelSmall,
+            color = CoinGold,
+            modifier = Modifier.width(32.dp)
+        )
+    }
+}
+
